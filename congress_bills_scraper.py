@@ -47,33 +47,41 @@ def fetch_page(api_key, endpoint, offset=0, limit=MAX_PER_PAGE, extra_params=Non
         params.update(extra_params)
     url = f"{API_BASE}/{endpoint}"
 
-    for attempt in range(3):
+    for attempt in range(5):
         try:
             resp = requests.get(url, params=params, headers=HEADERS, timeout=30)
             if resp.status_code == 429:
-                print("  Rate limited. Waiting 60s...")
-                time.sleep(60)
+                wait = 60 * (attempt + 1)
+                print(f"  Rate limited. Waiting {wait}s...")
+                time.sleep(wait)
                 continue
+            if resp.status_code in (404, 500, 502, 503):
+                if attempt < 4:
+                    wait = 15 * (attempt + 1)
+                    print(f"  HTTP {resp.status_code}. Retrying in {wait}s... (attempt {attempt+1}/5)")
+                    time.sleep(wait)
+                    continue
             resp.raise_for_status()
             return resp.json()
         except requests.exceptions.HTTPError as e:
-            if attempt < 2:
-                print(f"  HTTP {resp.status_code}: {resp.text[:200]}")
-                if resp.status_code == 403:
-                    print("  403 Forbidden - check your API key or try again later.")
-                    print(f"  Request URL: {resp.url}")
-                    sys.exit(1)
-                time.sleep(5)
+            if resp.status_code == 403:
+                print("  403 Forbidden - check your API key or try again later.")
+                print(f"  Request URL: {resp.url}")
+                sys.exit(1)
+            if attempt < 4:
+                time.sleep(10)
                 continue
             raise
         except requests.exceptions.ConnectionError:
-            print(f"  Connection error. Retrying in 10s... (attempt {attempt+1}/3)")
-            time.sleep(10)
+            wait = 15 * (attempt + 1)
+            print(f"  Connection error. Retrying in {wait}s... (attempt {attempt+1}/5)")
+            time.sleep(wait)
         except requests.exceptions.Timeout:
-            print(f"  Timeout. Retrying in 5s... (attempt {attempt+1}/3)")
-            time.sleep(5)
+            wait = 10 * (attempt + 1)
+            print(f"  Timeout. Retrying in {wait}s... (attempt {attempt+1}/5)")
+            time.sleep(wait)
 
-    print("  Failed after 3 attempts.")
+    print("  Failed after 5 attempts.")
     return {}
 
 
@@ -93,10 +101,38 @@ def extract_bill(bill):
     }
 
 
-def scrape_bills(congress, bill_types, api_key, detail=False):
-    all_bills = []
+def scrape_bills(congress, bill_types, api_key, writer, detail=False, resume_file=None):
+    total = 0
+    skip_types = set()
+    skip_offsets = {}
+
+    if resume_file and os.path.exists(resume_file):
+        print(f"Resuming from {resume_file}...")
+        if resume_file.endswith(".jsonl"):
+            with open(resume_file) as f:
+                for line in f:
+                    bill = json.loads(line)
+                    if bill.get("congress") == congress:
+                        skip_types.add(bill.get("billType", "").lower())
+        elif resume_file.endswith(".json"):
+            with open(resume_file) as f:
+                data = json.load(f)
+                for bill in data:
+                    if bill.get("congress") == congress:
+                        skip_types.add(bill.get("billType", "").lower())
+        elif resume_file.endswith(".csv"):
+            with open(resume_file) as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    if int(row.get("congress", 0)) == congress:
+                        skip_types.add(row.get("billType", "").lower())
+        print(f"  Already scraped for Congress {congress}: {', '.join(sorted(skip_types)) if skip_types else 'none'}")
 
     for bt in bill_types:
+        if bt in skip_types:
+            print(f"\nSkipping {bt.upper()} (already scraped)")
+            continue
+
         print(f"\nScraping {bt.upper()} bills from Congress {congress}...")
         offset = 0
         count = 0
@@ -113,8 +149,9 @@ def scrape_bills(congress, bill_types, api_key, detail=False):
                 if detail:
                     detail_data = fetch_bill_detail(api_key, congress, bt, bill.get("number"))
                     record.update(detail_data)
-                all_bills.append(record)
+                writer(record)
                 count += 1
+                total += 1
 
             print(f"  Fetched {count} {bt.upper()} bills so far...")
 
@@ -125,8 +162,8 @@ def scrape_bills(congress, bill_types, api_key, detail=False):
             offset = next_offset
             time.sleep(0.5)
 
-    print(f"\nTotal bills collected: {len(all_bills)}")
-    return all_bills
+    print(f"\nTotal bills collected: {total}")
+    return total
 
 
 def fetch_bill_detail(api_key, congress, bill_type, bill_number):
@@ -149,33 +186,58 @@ def fetch_bill_detail(api_key, congress, bill_type, bill_number):
     }
 
 
-def save_output(bills, output_format, output_file):
-    if not output_file:
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_file = f"congress_bills_{ts}"
+class ProgressiveWriter:
+    def __init__(self, output_format, output_file):
+        if not output_file:
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            output_file = f"congress_bills_{ts}"
 
-    if output_format == "json":
-        path = f"{output_file}.json"
-        with open(path, "w") as f:
-            json.dump(bills, f, indent=2)
-    elif output_format == "csv":
-        path = f"{output_file}.csv"
-        if bills:
-            keys = bills[0].keys()
-            with open(path, "w", newline="") as f:
-                writer = csv.DictWriter(f, fieldnames=keys)
-                writer.writeheader()
-                writer.writerows(bills)
-    elif output_format == "jsonl":
-        path = f"{output_file}.jsonl"
-        with open(path, "w") as f:
-            for bill in bills:
-                f.write(json.dumps(bill) + "\n")
-    else:
-        raise ValueError(f"Unknown format: {output_format}")
+        self.output_format = output_format
+        self.count = 0
 
-    print(f"Saved to {path}")
-    return path
+        if output_format == "json":
+            self.path = f"{output_file}.json"
+            self._file = open(self.path, "w")
+            self._file.write("[\n")
+            self._write = self._write_json
+        elif output_format == "csv":
+            self.path = f"{output_file}.csv"
+            self._file = open(self.path, "w", newline="")
+            self._writer = None
+            self._write = self._write_csv
+        elif output_format == "jsonl":
+            self.path = f"{output_file}.jsonl"
+            self._file = open(self.path, "w")
+            self._write = self._write_jsonl
+        else:
+            raise ValueError(f"Unknown format: {output_format}")
+
+    def __call__(self, bill):
+        self._write(bill)
+        self.count += 1
+
+    def _write_json(self, bill):
+        if self.count > 0:
+            self._file.write(",\n")
+        json.dump(bill, self._file, indent=2)
+        self._file.flush()
+
+    def _write_csv(self, bill):
+        if self._writer is None:
+            self._writer = csv.DictWriter(self._file, fieldnames=bill.keys())
+            self._writer.writeheader()
+        self._writer.writerow(bill)
+        self._file.flush()
+
+    def _write_jsonl(self, bill):
+        self._file.write(json.dumps(bill) + "\n")
+        self._file.flush()
+
+    def close(self):
+        if self.output_format == "json":
+            self._file.write("\n]\n")
+        self._file.close()
+        print(f"Saved {self.count} bills to {self.path}")
 
 
 def main():
@@ -192,23 +254,24 @@ def main():
     parser.add_argument("--detail", "-d", action="store_true",
                         help="Fetch detailed info for each bill (slower, more data)")
     parser.add_argument("--min-congress", type=int, help="Scrape a range: from this congress to --congress")
+    parser.add_argument("--resume", help="Resume from an existing output file (skips already-scraped bill types)")
     args = parser.parse_args()
 
     api_key = args.api_key or get_api_key()
     bill_types = BILL_TYPES if args.all_types else args.types
 
-    if args.min_congress:
-        all_bills = []
-        for c in range(args.min_congress, args.congress + 1):
-            print(f"\n{'='*50}")
-            print(f"Congress {c}")
-            print(f"{'='*50}")
-            bills = scrape_bills(c, bill_types, api_key, detail=args.detail)
-            all_bills.extend(bills)
-        save_output(all_bills, args.format, args.output)
-    else:
-        bills = scrape_bills(args.congress, bill_types, api_key, detail=args.detail)
-        save_output(bills, args.format, args.output)
+    writer = ProgressiveWriter(args.format, args.output)
+    try:
+        if args.min_congress:
+            for c in range(args.min_congress, args.congress + 1):
+                print(f"\n{'='*50}")
+                print(f"Congress {c}")
+                print(f"{'='*50}")
+                scrape_bills(c, bill_types, api_key, writer, detail=args.detail, resume_file=args.resume)
+        else:
+            scrape_bills(args.congress, bill_types, api_key, writer, detail=args.detail, resume_file=args.resume)
+    finally:
+        writer.close()
 
 
 if __name__ == "__main__":

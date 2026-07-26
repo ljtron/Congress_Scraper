@@ -1,5 +1,8 @@
 .env
 .venv
 
+# Json Files
+my_bills.json
+
 # Python files
 test_api.py
