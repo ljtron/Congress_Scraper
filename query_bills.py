@@ -25,6 +25,51 @@ HEADERS = {
 }
 BILL_TYPES = ["hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"]
 
+THESAURUS = {
+    "climate": ["climate", "global warming", "greenhouse gas", "carbon", "emission", "methane", "clean energy", "renewable", "decarboniz", "net zero", "paris agreement"],
+    "environment": ["environment", "pollution", "conservation", "ecosystem", "biodiversity", "wildlife", "endangered species", "habitat", "forest", "national park", "wildfire"],
+    "health": ["health", "medical", "medicare", "medicaid", "healthcare", "hospital", "disease", "public health", "mental health", "pharmaceutical", "drug", "prescription", "vaccine", "pandemic", "epidemic"],
+    "veterans": ["veteran", "veterans", "military", "armed forces", "department of veterans", "va ", "troops", "service member", "combat", "disability compensation"],
+    "education": ["education", "school", "student", "teacher", "university", "college", "academic", "literacy", "scholarship", "financial aid", "pell grant", "k-12", "higher education"],
+    "tax": ["tax", "taxation", "revenue", "irs", "income tax", "tax credit", "tax rate", "taxpayers", "taxation", "estate tax", "payroll tax", "sales tax"],
+    "immigration": ["immigration", "immigrant", "visa", "border", "asylum", "refugee", "deportation", "undocumented", "daca", "citizenship", "naturalization", "customs"],
+    "defense": ["defense", "defence", "military", "pentagon", "department of defense", "nato", "weapons", "nuclear", "missile", "cybersecurity", "intelligence", "army", "navy", "air force", "marines"],
+    "trade": ["trade", "tariff", "import", "export", "commerce", "trade agreement", "trade deal", "free trade", "trade deficit", "sanctions", "customs duty"],
+    "technology": ["technology", "cyber", "artificial intelligence", "ai ", "machine learning", "data privacy", "broadband", "internet", "telecommunications", "encryption", "digital", "software", "robot"],
+    "agriculture": ["agriculture", "farming", "crop", "livestock", "food safety", "usda", "rural", "farm", "agricultural", "nutrition", "food stamp", "snap ", "ethanol"],
+    "infrastructure": ["infrastructure", "highway", "bridge", "road", "transportation", "water system", "electric grid", "dam", "transit", "public works", "broadband", "airport", "railroad", "rail "],
+    "energy": ["energy", "oil", "gas", "petroleum", "solar", "wind", "nuclear power", "natural gas", "pipeline", "refinery", "electric", "grid", "fossil fuel"],
+    "housing": ["housing", "rent", "mortgage", "homelessness", "affordable housing", "property", "real estate", "foreclosure", "tenant", "landlord", "section 8", "hud "],
+    "labor": ["labor", "worker", "wage", "minimum wage", "union", "employment", "job", "workforce", "unemployment", "occupational", "osha", "payroll", "worker right", "collective bargaining", "strike", "labor union", "fair labor", "overtime", "child labor", "workplace safety", "wrongful termination", "retaliatory discharge", "whistleblower", "labor standard", "family leave", "sick leave", "paid leave", "minimum wage", "living wage", "equal pay", "pay equity", "misclassification", "gig worker", "independent contractor", "worker compensation", "unemployment insurance", "job training", "apprenticeship", "labor trafficking", "forced labor", "wage theft"],
+    "finance": ["finance", "banking", "wall street", "securities", "stock", "investment", "bank ", "credit", "loan", "insur", "pension", "retirement", "social security"],
+    "justice": ["justice", "criminal", "prison", "incarcerat", "sentencing", "policing", "law enforcement", "court", "judge", "prosecution", "bail", "parole", "probation"],
+    "civil rights": ["civil right", "discrimination", "equality", "voting right", "equal protection", "civil liberties", "privacy right", "constitutional", "racial", "gender equality", "lgbtq", "disability right"],
+    "gun": ["gun", "firearm", "weapon", "second amendment", "nra ", "ammunition", "shooting", "gun control", "gun safety", "concealed carry", "background check"],
+    "abortion": ["abortion", "reproductive", "pro-choice", "pro-life", "roe v wade", "planned parenthood", "contraception", "pregnancy", "fetal", "late-term"],
+    "foreign policy": ["foreign policy", "diplomacy", "diplomat", "embassy", "sanction", "foreign aid", "state department", "united nations", "treaty", "alliance", "nato", "foreign relation"],
+    "water": ["water", "drought", "flood", "dam ", "aquatic", "river", "lake", "ocean", "marine", "water quality", "clean water", "water rights", "irrigation"],
+    "social security": ["social security", "ssa ", "retirement benefit", "disability insurance", "old age", "survivors insurance", "entitlement"],
+    "budget": ["budget", "appropriation", "spending", "debt ceiling", "deficit", "fiscal", "government funding", "continuing resolution", "omnibus", "sequester"],
+}
+
+
+def expand_term(term, thesaurus=None):
+    terms = {}
+    terms.update(THESAURUS)
+    if thesaurus:
+        terms.update(thesaurus)
+    lower = term.lower()
+    if lower in terms:
+        return terms[lower]
+    for key, synonyms in terms.items():
+        if lower in key or key in lower:
+            return synonyms
+    for key, synonyms in terms.items():
+        for syn in synonyms:
+            if lower in syn or syn in lower:
+                return synonyms
+    return [term]
+
 
 def get_api_key():
     key = os.environ.get("CONGRESS_API_KEY", "")
@@ -170,6 +215,9 @@ def match_bill(bill, filters):
         elif op == "regex":
             if not re.search(value, str(bill_val), re.IGNORECASE):
                 return False
+        elif op == "not_regex":
+            if re.search(value, str(bill_val), re.IGNORECASE):
+                return False
         elif op == "gt":
             if bill_val is None or bill_val == "":
                 return False
@@ -233,7 +281,7 @@ def match_bill(bill, filters):
     return True
 
 
-def parse_filters(filter_args):
+def parse_filters(filter_args, expand=False, custom_thesaurus=None):
     filters = []
     for f in filter_args:
         for op_char, op_name in [
@@ -249,7 +297,16 @@ def parse_filters(filter_args):
         ]:
             if op_char in f:
                 key, val = f.split(op_char, 1)
-                filters.append((key, op_name, val))
+                if expand and op_name == "contains":
+                    synonyms = expand_term(val, custom_thesaurus)
+                    pattern = "|".join(re.escape(s) for s in synonyms)
+                    filters.append((key, "regex", pattern))
+                elif expand and op_name == "not_contains":
+                    synonyms = expand_term(val, custom_thesaurus)
+                    pattern = "|".join(re.escape(s) for s in synonyms)
+                    filters.append((key, "not_regex", pattern))
+                else:
+                    filters.append((key, op_name, val))
                 break
         else:
             if "=" in f:
@@ -319,6 +376,12 @@ API examples (use --api flag, input file is optional):
   %(prog)s --api --congress 118 --types hr -F "introducedDate>=2024-01-01" -c title,billNumber
   %(prog)s --api --bill 118/hr/3076
   %(prog)s --api --bill 119/s/123
+
+Expand examples (--expand broadens ~ searches with synonyms):
+  %(prog)s bills.csv -E -F title~climate
+  %(prog)s bills.csv -E -F title~veterans
+  %(prog)s bills.csv -E -F title~education -F congress==118
+  %(prog)s bills.csv --list-synonyms
 """,
     )
     parser.add_argument("input", nargs="?", help="Input file (JSON, JSONL, or CSV)")
@@ -335,7 +398,22 @@ API examples (use --api flag, input file is optional):
     parser.add_argument("--count", action="store_true", help="Print only count of matches")
     parser.add_argument("--output", "-o", help="Save results to file")
     parser.add_argument("--list-fields", action="store_true", help="Show available fields and exit")
+    parser.add_argument("--expand", "-E", action="store_true",
+                        help="Expand ~ searches with synonyms (e.g. title~climate also matches 'carbon', 'greenhouse gas', etc.)")
+    parser.add_argument("--thesaurus", "-T",
+                        help="Path to custom thesaurus JSON file (field: [synonyms])")
+    parser.add_argument("--list-synonyms", action="store_true",
+                        help="Show built-in synonym groups and exit")
     args = parser.parse_args()
+
+    if args.list_synonyms:
+        print("Built-in synonym groups (used with --expand):\n")
+        for topic, words in THESAURUS.items():
+            print(f"  {topic:20s}  ->  {', '.join(words[:8])}")
+        print(f"\nTotal groups: {len(THESAURUS)}")
+        print("\nCustom thesaurus format (JSON file):")
+        print('  {"topic": ["synonym1", "synonym2", ...], ...}')
+        return
 
     if not args.api and not args.input:
         parser.error("input file is required unless --api is used")
@@ -385,7 +463,16 @@ API examples (use --api flag, input file is optional):
                 print(f"  {k:25s}  (e.g. {str(sample)[:60]})")
         return
 
-    filters = parse_filters(args.filter)
+    custom_thesaurus = None
+    if args.thesaurus:
+        if not os.path.exists(args.thesaurus):
+            print(f"Thesaurus file not found: {args.thesaurus}")
+            sys.exit(1)
+        with open(args.thesaurus) as f:
+            custom_thesaurus = json.load(f)
+        print(f"Loaded custom thesaurus: {len(custom_thesaurus)} groups")
+
+    filters = parse_filters(args.filter, expand=args.expand, custom_thesaurus=custom_thesaurus)
     if filters:
         print("Filters:")
         for key, op, val in filters:
