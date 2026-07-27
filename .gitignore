@@ -1,8 +1,12 @@
 .env
 .venv
+.DS_store
+
+
 
 # Json Files
 my_bills.json
+*.json
 
 # csv Files
 my_bills.csv
