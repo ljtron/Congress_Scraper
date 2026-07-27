@@ -4,5 +4,8 @@
 # Json Files
 my_bills.json
 
+# csv Files
+my_bills.csv
+
 # Python files
 test_api.py
