@@ -11,8 +11,9 @@ A toolkit for scraping and querying US Congress bills via the official [Congress
 - [query_bills.py](#query_billspy)
   - [Local Mode](#local-mode)
   - [API Mode](#api-mode)
+  - [Query Flags](#query-flags)
   - [Filter Operators](#filter-operators)
-  - [Flags](#query-flags)
+  - [Expand with Synonyms](#expand-with-synonyms)
   - [Examples](#query-examples)
 - [Bill Types Reference](#bill-types-reference)
 - [Troubleshooting](#troubleshooting)
@@ -182,7 +183,10 @@ python query_bills.py --api --bill 119/s/123
 | `--limit` | `-l` | `20` | Maximum number of results |
 | `--count` | | `false` | Print only the count of matches |
 | `--output` | `-o` | | Save results to file (CSV, JSON, or JSONL) |
+| `--expand` | `-E` | `false` | Broaden `~` searches to include related synonyms |
+| `--thesaurus` | `-T` | | Path to custom thesaurus JSON file for `--expand` |
 | `--list-fields` | | | Show available fields and exit |
+| `--list-synonyms` | | | Show built-in synonym groups and exit |
 
 ### Filter Operators
 
@@ -201,6 +205,91 @@ Filters use the syntax `field operator value`. Multiple `--filter` flags are com
 | `<=` | `field<=value` | Less than or equal | `latestActionDate<=2024-12-31` |
 | `,` | `field=low,high` | Range (date or number) | `introducedDate=2024-01-01,2024-06-30` |
 | `in` | `field=a,b,c` | In list of values | `billType=hr,s,hjres` |
+
+### Expand with Synonyms
+
+The `--expand` (`-E`) flag broadens `~` (contains) searches to automatically include related terms. This is useful when you want to find bills about a topic even if they don't use the exact word you searched for.
+
+**Without `--expand`** — matches only the exact substring:
+
+```bash
+python query_bills.py bills.csv -F title~climate
+# Only matches titles containing "climate"
+```
+
+**With `--expand`** — matches the word plus all related synonyms:
+
+```bash
+python query_bills.py bills.csv -E -F title~climate
+# Matches: "climate", "global warming", "greenhouse gas", "carbon",
+#          "emission", "methane", "clean energy", "renewable", etc.
+```
+
+**View all built-in synonym groups:**
+
+```bash
+python query_bills.py --list-synonyms
+```
+
+**Built-in synonym groups:**
+
+| Topic | Synonyms |
+|-------|----------|
+| `climate` | climate, global warming, greenhouse gas, carbon, emission, methane, clean energy, renewable |
+| `environment` | environment, pollution, conservation, ecosystem, biodiversity, wildlife, endangered species |
+| `health` | health, medical, medicare, medicaid, healthcare, hospital, disease, public health |
+| `veterans` | veteran, veterans, military, armed forces, department of veterans, troops, service member |
+| `education` | education, school, student, teacher, university, college, academic, financial aid |
+| `tax` | tax, taxation, revenue, IRS, income tax, tax credit, payroll tax |
+| `immigration` | immigration, immigrant, visa, border, asylum, refugee, deportation, DACA |
+| `defense` | defense, military, pentagon, NATO, weapons, nuclear, cybersecurity, intelligence |
+| `trade` | trade, tariff, import, export, commerce, free trade, sanctions |
+| `technology` | technology, cyber, artificial intelligence, machine learning, data privacy, broadband |
+| `agriculture` | agriculture, farming, crop, livestock, food safety, USDA, ethanol |
+| `infrastructure` | infrastructure, highway, bridge, road, transportation, transit, airport, railroad |
+| `energy` | energy, oil, gas, petroleum, solar, wind, nuclear power, natural gas, pipeline |
+| `housing` | housing, rent, mortgage, homelessness, affordable housing, foreclosure, Section 8 |
+| `labor` | labor, worker, wage, union, employment, workplace safety, family leave, equal pay, gig worker, wage theft |
+| `finance` | finance, banking, Wall Street, securities, investment, credit, pension, social security |
+| `justice` | justice, criminal, prison, sentencing, policing, law enforcement, court, parole |
+| `civil rights` | civil rights, discrimination, equality, voting rights, equal protection, LGBTQ |
+| `gun` | gun, firearm, weapon, second amendment, NRA, shooting, gun control, background check |
+| `abortion` | abortion, reproductive, pro-choice, pro-life, Roe v Wade, contraception |
+| `foreign policy` | foreign policy, diplomacy, embassy, foreign aid, State Department, UN, treaty |
+| `water` | water, drought, flood, river, lake, ocean, marine, clean water, irrigation |
+| `social security` | social security, retirement benefit, disability insurance, survivors insurance |
+| `budget` | budget, appropriation, spending, debt ceiling, deficit, fiscal, continuing resolution |
+
+**Custom thesaurus:**
+
+Create a JSON file with your own synonym groups:
+
+```json
+{
+  "crypto": ["cryptocurrency", "bitcoin", "blockchain", "digital currency", "defi"],
+  "space": ["nasa", "space exploration", "satellite", "rocket", "astronaut"],
+  "labor": ["labor", "worker", "wage", "union", "strike", "collective bargaining", "workplace safety"]
+}
+```
+
+```bash
+python query_bills.py bills.csv -E -F title~crypto -T my_thesaurus.json
+```
+
+**Combine expand with other filters:**
+
+```bash
+# Labor bills from Congress 118
+python query_bills.py bills.csv -E -F title~labor -F congress==118
+
+# Health or education bills in the Senate
+python query_bills.py bills.csv -E -F title~health -F originChamber==Senate
+
+# Save expanded search results
+python query_bills.py bills.csv -E -F title~veterans -o veteran_bills.csv
+```
+
+---
 
 ### Query Examples
 
@@ -303,6 +392,33 @@ python query_bills.py --api --congress 118 -l 100 -o recent_bills.csv
 # Fetch 500 recent HR bills from API, save locally, then query
 python query_bills.py --api --congress 118 --types hr -l 500 -o hr_bills.csv
 python query_bills.py hr_bills.csv -F title~tax -c title,billNumber
+```
+
+**Expanded search — labor and worker rights:**
+
+```bash
+python query_bills.py bills.csv -E -F title~labor
+python query_bills.py bills.csv -E -F title~workers
+python query_bills.py bills.csv -E -F title~"minimum wage"
+# All three match: labor, worker, wage, union, strike, workplace safety,
+# family leave, equal pay, gig worker, wage theft, etc.
+```
+
+**Expanded search — climate and environment:**
+
+```bash
+python query_bills.py bills.csv -E -F title~climate
+# Matches: climate, global warming, greenhouse gas, carbon, emission, etc.
+
+python query_bills.py bills.csv -E -F title~environment
+# Matches: environment, pollution, conservation, biodiversity, wildlife, etc.
+```
+
+**Expanded search — save to file:**
+
+```bash
+python query_bills.py bills.csv -E -F title~veterans -o veteran_bills.csv
+python query_bills.py bills.csv -E -F title~education -o education_bills.csv
 ```
 
 ---
